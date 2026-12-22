@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, { useSharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { WORDS } from '../data/words';
 import { useTheme } from '../context/ThemeContext';
+import { useDifficulty } from '../context/DifficultyContext';
 
 const ALPHABET = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ'.split('');
 const MAX_MISTAKES = 6;
@@ -14,7 +15,7 @@ const AnimatedPart = ({ style, color, children }: { style: any, color: string, c
   const scale = useSharedValue(0);
   useEffect(() => { scale.value = withTiming(1, { duration: 500 }); }, []);
   const animatedStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-  
+
   return (
     <Animated.View style={[style, animatedStyle]}>
       <View style={[{ flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }, { backgroundColor: color }]}>
@@ -27,19 +28,43 @@ const AnimatedPart = ({ style, color, children }: { style: any, color: string, c
 export default function GameScreen() {
   const router = useRouter();
   const { theme, color, hat, face } = useTheme();
+  const {
+    currentDifficulty, getCurrentWords, getModeKey, getModeLabel,
+    resetUsedWordsForCurrentMode,
+  } = useDifficulty();
 
   const [word, setWord] = useState('');
   const [guessedLetters, setGuessedLetters] = useState<string[]>([]);
   const [mistakes, setMistakes] = useState(0);
-  
+
   const [isGameOver, setIsGameOver] = useState(false);
   const [isWin, setIsWin] = useState(false);
   const [finalWord, setFinalWord] = useState('');
-  
+
   const [isLoading, setIsLoading] = useState(true);
   const [usedWords, setUsedWords] = useState<string[]>([]);
 
+  const [allCompletedVisible, setAllCompletedVisible] = useState(false);
+  const [usedCount, setUsedCount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
+
   useEffect(() => { loadGameState(); }, []);
+
+  useEffect(() => {
+    loadUsedWords();
+  }, [currentDifficulty]);
+
+  const loadUsedWords = async () => {
+    const key = getModeKey();
+    try {
+      const raw = await AsyncStorage.getItem(`@used_words_${key}`);
+      const arr: string[] = raw ? JSON.parse(raw) : [];
+      setUsedWords(arr);
+      const pool = getCurrentWords();
+      setUsedCount(arr.length);
+      setTotalCount(pool.length);
+    } catch (e) { console.log(e); }
+  };
 
   const loadGameState = async () => {
     setIsLoading(true);
@@ -47,23 +72,31 @@ export default function GameScreen() {
       const savedGame = await AsyncStorage.getItem('@saved_game');
       if (savedGame) {
         const { savedWord, savedGuessed, savedMistakes } = JSON.parse(savedGame);
-        if (savedMistakes < MAX_MISTAKES) {
+        if (savedMistakes < MAX_MISTAKES && savedWord) {
           setWord(savedWord); setGuessedLetters(savedGuessed); setMistakes(savedMistakes);
           setIsLoading(false);
+          await loadUsedWords();
           return;
         }
       }
       await startNewGame(true);
-    } catch (e) { await startNewGame(true); }
+    } catch (e) {
+      console.log('loadGameState error', e);
+      await startNewGame(true);
+    }
   };
 
   const saveGameState = async (currentWord: string, currentGuessed: string[], currentMistakes: number) => {
     try {
-      await AsyncStorage.setItem('@saved_game', JSON.stringify({ savedWord: currentWord, savedGuessed: currentGuessed, savedMistakes: currentMistakes }));
+      await AsyncStorage.setItem('@saved_game', JSON.stringify({
+        savedWord: currentWord,
+        savedGuessed: currentGuessed,
+        savedMistakes: currentMistakes,
+      }));
     } catch (e) { console.log(e); }
   };
 
-    const startNewGame = async (reset = false) => {
+  const startNewGame = async (reset = false) => {
     setIsLoading(true);
     setGuessedLetters([]);
     setMistakes(0);
@@ -71,39 +104,70 @@ export default function GameScreen() {
     setIsWin(false);
     setFinalWord('');
 
-    // Берем слово ТОЛЬКО из нашего списка
-    let available = WORDS;
-    if (reset || usedWords.length >= WORDS.length) { 
-      available = WORDS; 
-      setUsedWords([]); 
-    } else { 
-      available = WORDS.filter(w => !usedWords.includes(w)); 
+    const modeKey = getModeKey();
+    let used: string[] = [];
+    try {
+      const raw = await AsyncStorage.getItem(`@used_words_${modeKey}`);
+      used = raw ? JSON.parse(raw) : [];
+    } catch (e) { console.log(e); }
+
+    let wordPool: string[] = getCurrentWords();
+    if (!wordPool || wordPool.length === 0) {
+      wordPool = WORDS;
     }
-    
-    const randomIndex = Math.floor(Math.random() * available.length);
-    const newWord = available[randomIndex];
+
+    const remaining = wordPool.filter(w => !used.includes(w));
+    if (remaining.length === 0) {
+      setIsLoading(false);
+      setAllCompletedVisible(true);
+      setUsedCount(used.length);
+      setTotalCount(wordPool.length);
+      return;
+    }
+
+    const randomIndex = Math.floor(Math.random() * remaining.length);
+    const newWord = remaining[randomIndex];
 
     setWord(newWord);
-    setUsedWords(prev => [...prev, newWord]);
+    setUsedWords(used);
     setIsLoading(false);
-    
+
     await AsyncStorage.removeItem('@saved_game');
+  };
+
+  const markWordAsGuessed = async () => {
+    const modeKey = getModeKey();
+    try {
+      const raw = await AsyncStorage.getItem(`@used_words_${modeKey}`);
+      const used: string[] = raw ? JSON.parse(raw) : [];
+      if (!used.includes(word)) {
+        used.push(word);
+        await AsyncStorage.setItem(`@used_words_${modeKey}`, JSON.stringify(used));
+      }
+      setUsedWords(used);
+      setUsedCount(used.length);
+    } catch (e) { console.log(e); }
   };
 
   const saveGameResult = async (win: boolean) => {
     try {
       let currentStreak = await AsyncStorage.getItem('@win_streak');
       let streak = currentStreak ? parseInt(currentStreak) : 0;
-      if (win) {streak += 1;
+      if (win) {
+        streak += 1;
         await AsyncStorage.setItem('@win_streak', streak.toString());
+        await markWordAsGuessed();
         const historyData = await AsyncStorage.getItem('@game_history');
         let history = historyData ? JSON.parse(historyData) : [];
         const date = new Date().toLocaleDateString('ru-RU');
-        history.push({ id: Date.now().toString(), word: word, score: streak, date: date });
+        const mode = getModeLabel();
+        history.push({ id: Date.now().toString(), word, score: streak, date, mode });
         history.sort((a: any, b: any) => b.score - a.score);
         history = history.slice(0, 3);
         await AsyncStorage.setItem('@game_history', JSON.stringify(history));
-      } else { await AsyncStorage.setItem('@win_streak', '0'); }
+      } else {
+        await AsyncStorage.setItem('@win_streak', '0');
+      }
       await AsyncStorage.removeItem('@saved_game');
     } catch (e) { console.log(e); }
   };
@@ -124,7 +188,7 @@ export default function GameScreen() {
       }
     } else {
       saveGameState(word, newGuessed, mistakes);
-      const isWordGuessed = word.split('').every(l => newGuessed.includes(l));
+      const isWordGuessed = word.split('').every(l => l === '-' || l === ' ' || newGuessed.includes(l));
       if (isWordGuessed) {
         setFinalWord(word); setIsGameOver(true); setIsWin(true); saveGameResult(true);
       }
@@ -132,27 +196,41 @@ export default function GameScreen() {
   };
 
   const renderWord = () => {
-    return word.split('').map((letter, index) => (
-      <Text key={index} style={[styles.wordLetter, { color: theme.text }]}>
-        {guessedLetters.includes(letter) ? letter : '_'}
-      </Text>
-    ));
+    return word.split('').map((char, index) => {
+      if (char === '-') {
+        return (
+          <Text key={index} style={[styles.wordLetter, { color: theme.text }]}>
+            -
+          </Text>
+        );
+      }
+      if (char === ' ') {
+        return (
+          <Text key={index} style={[styles.wordLetter, { color: theme.text }]}>
+            {' '}
+          </Text>
+        );
+      }
+      return (
+        <Text key={index} style={[styles.wordLetter, { color: theme.text }]}>
+          {guessedLetters.includes(char) ? char : '_'}
+        </Text>
+      );
+    });
   };
 
   const renderGameHat = () => {
     if (hat.hat === 'none') return null;
-    
-    // Базовое положение (совпадает с головой) + индивидуальный сдвиг для каждой шляпы
     return (
-      <View style={{ 
-        position: 'absolute', 
-        top: 50,   // Координата головы
-        left: 98,  // Координата головы
-        width: 30, 
-        alignItems: 'center', 
+      <View style={{
+        position: 'absolute',
+        top: 50,
+        left: 98,
+        width: 30,
+        alignItems: 'center',
         zIndex: 10,
-        marginTop: hat.offsetY, // СДВИГ ВВЕРХ/ВНИЗ
-        marginLeft: hat.offsetX  // СДВИГ ВЛЕВО/ВПРАВО
+        marginTop: hat.offsetY,
+        marginLeft: hat.offsetX,
       }}>
         {hat.hat === 'horns' && (
           <View style={{ flexDirection: 'row', width: 35, justifyContent: 'space-between', marginTop: -5 }}>
@@ -180,7 +258,6 @@ export default function GameScreen() {
   };
 
   const renderFace = () => {
-    // Отрисовка глаз (для злого — обычные точки, для мертвого — крестики)
     const eyes = face.face === 'dead' ? (
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', width: 16, position: 'absolute', top: 8 }}>
         <Text style={{ color: theme.bg, fontSize: 12, fontWeight: 'bold', lineHeight: 12 }}>X</Text>
@@ -193,14 +270,12 @@ export default function GameScreen() {
       </View>
     );
 
-    // Отрисовка рта
     let mouth = null;
     if (face.face === 'happy') mouth = <View style={{ width: 12, height: 6, borderBottomLeftRadius: 6, borderBottomRightRadius: 6, borderWidth: 2, borderTopWidth: 0, borderColor: theme.bg, position: 'absolute', top: 16 }} />;
     if (face.face === 'sad') mouth = <View style={{ width: 12, height: 6, borderTopLeftRadius: 6, borderTopRightRadius: 6, borderWidth: 2, borderBottomWidth: 0, borderColor: theme.bg, position: 'absolute', top: 18 }} />;
     if (face.face === 'dead') mouth = <View style={{ width: 10, height: 2, backgroundColor: theme.bg, position: 'absolute', top: 18 }} />;
     if (face.face === 'normal' || face.face === 'angry') mouth = <View style={{ width: 10, height: 2, backgroundColor: theme.bg, position: 'absolute', top: 18 }} />;
 
-    // Если лицо злое, рисуем поверх злые брови
     const angryBrows = face.face === 'angry' ? (
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', width: 18, position: 'absolute', top: 4 }}>
         <View style={{ width: 6, height: 3, backgroundColor: theme.bg, transform: [{ rotate: '25deg' }] }} />
@@ -227,23 +302,41 @@ export default function GameScreen() {
         <Text style={[styles.livesText, { color: theme.primary }]}>Жизни: {MAX_MISTAKES - mistakes}/{MAX_MISTAKES}</Text>
       </View>
 
+      {currentDifficulty === null && (
+        <View style={styles.progressWrap}>
+          <Text style={[styles.progressText, { color: theme.textMuted }]}>
+            Угадано в обычном режиме: {usedCount} / {totalCount} ({totalCount > 0 ? ((usedCount / totalCount) * 100).toFixed(1) : '0.0'}%)
+          </Text>
+          <View style={[styles.progressBarBg, { backgroundColor: theme.card }]}>
+            <View
+              style={[
+                styles.progressBarFill,
+                {
+                  backgroundColor: theme.primary,
+                  width: `${totalCount > 0 ? Math.min(100, (usedCount / totalCount) * 100) : 0}%`,
+                },
+              ]}
+            />
+          </View>
+        </View>
+      )}
+
       <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-between' }}>
-        
+
         <View style={styles.hangmanContainer}>
           <View style={styles.hangmanBase}>
             <View style={[styles.hangmanPole, { backgroundColor: theme.text }]} />
             <View style={[styles.hangmanBeam, { backgroundColor: theme.text }]} />
             <View style={[styles.hangmanRope, { backgroundColor: theme.primary }]} />
-            
+
             {mistakes >= 1 && (
               <Animated.View style={[styles.hangmanHead, { borderColor: color.color, backgroundColor: '#ffffff' }]}>
                 {renderFace()}
               </Animated.View>
             )}
-            
-            {/* Шляпа рендерится здесь, с точными координатами головы */}
+
             {mistakes >= 1 && renderGameHat()}
-            
+
             {mistakes >= 2 && <AnimatedPart style={styles.hangmanBody} color={color.color} />}
             {mistakes >= 3 && <AnimatedPart style={styles.hangmanLeftArm} color={color.color} />}
             {mistakes >= 4 && <AnimatedPart style={styles.hangmanRightArm} color={color.color} />}
@@ -298,12 +391,47 @@ export default function GameScreen() {
             <Text style={[styles.modalText, { color: theme.textMuted }]}>
               {isWin ? 'Вы отлично справились и угадали слово!' : `Вы проиграли. Загаданное слово: ${finalWord}`}
             </Text>
-            
+
             <Pressable style={[styles.modalButton, { backgroundColor: theme.primary }]} onPress={() => { setIsGameOver(false); setTimeout(() => startNewGame(false), 100); }}>
               <Text style={styles.modalButtonText}>Далее</Text>
             </Pressable>
             <Pressable style={styles.modalButtonSecondary} onPress={async () => { setIsGameOver(false); await new Promise(resolve => setTimeout(resolve, 200)); router.push('/'); }}>
               <Text style={[styles.modalButtonSecondaryText, { color: theme.textMuted }]}>В меню</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={allCompletedVisible} transparent={true} animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { backgroundColor: theme.card }]}>
+            <Ionicons name="trophy-outline" size={80} color={theme.primary} />
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Поздравляем!</Text>
+            <Text style={[styles.modalText, { color: theme.textMuted }]}>
+              Вы отгадали все слова в этом режиме. Не хотите начать сначала?
+            </Text>
+
+            <Pressable
+              style={[styles.modalButton, { backgroundColor: theme.primary }]}
+              onPress={async () => {
+                setAllCompletedVisible(false);
+                await resetUsedWordsForCurrentMode();
+                setUsedWords([]);
+                setUsedCount(0);
+                setTimeout(() => startNewGame(true), 100);
+              }}
+            >
+              <Text style={styles.modalButtonText}>Да, начать сначала</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.modalButtonSecondary}
+              onPress={() => {
+                setAllCompletedVisible(false);
+                router.push('/?openDifficulty=1');
+              }}
+            >
+              <Text style={[styles.modalButtonSecondaryText, { color: theme.textMuted }]}>Нет, выбрать другой режим</Text>
             </Pressable>
           </View>
         </View>
@@ -318,21 +446,26 @@ const styles = StyleSheet.create({
   backButton: { padding: 5 },
   headerTitle: { fontSize: 20, fontWeight: 'bold', letterSpacing: 2 },
   livesText: { fontSize: 16, fontWeight: 'bold' },
-  
+
+  progressWrap: { paddingHorizontal: 20, marginBottom: 6 },
+  progressText: { fontSize: 12, marginBottom: 4 },
+  progressBarBg: { height: 8, borderRadius: 4, overflow: 'hidden' },
+  progressBarFill: { height: '100%' },
+
   hangmanContainer: { height: 180, justifyContent: 'flex-end', alignItems: 'center', marginTop: 10, marginBottom: 10 },
   hangmanBase: { width: 160, height: 180, position: 'relative' },
-  
+
   hangmanPole: { position: 'absolute', bottom: 0, left: 30, width: 10, height: 180 },
   hangmanBeam: { position: 'absolute', top: 0, left: 30, width: 100, height: 10 },
   hangmanRope: { position: 'absolute', top: 10, left: 110, width: 6, height: 40 },
-  
-  hangmanHead: { 
-    position: 'absolute', 
-    top: 50, 
-    left: 98, 
-    width: 30, 
-    height: 30, 
-    borderWidth: 4, 
+
+  hangmanHead: {
+    position: 'absolute',
+    top: 50,
+    left: 98,
+    width: 30,
+    height: 30,
+    borderWidth: 4,
     borderRadius: 15,
     justifyContent: 'center',
     alignItems: 'center',
@@ -341,17 +474,18 @@ const styles = StyleSheet.create({
   hangmanBody: { position: 'absolute', top: 80, left: 110, width: 6, height: 45 },
   hangmanLeftArm: { position: 'absolute', top: 85, left: 92, width: 18, height: 6, transform: [{ rotate: '30deg' }] },
   hangmanRightArm: { position: 'absolute', top: 85, left: 116, width: 18, height: 6, transform: [{ rotate: '-30deg' }] },
-  hangmanLeftLeg: { position: 'absolute', top: 122, left: 104, width: 6, height: 30, transform: [{ rotate: '15deg' }] },hangmanRightLeg: { position: 'absolute', top: 122, left: 116, width: 6, height: 30, transform: [{ rotate: '-15deg' }] },
-  
+  hangmanLeftLeg: { position: 'absolute', top: 122, left: 104, width: 6, height: 30, transform: [{ rotate: '15deg' }] },
+  hangmanRightLeg: { position: 'absolute', top: 122, left: 116, width: 6, height: 30, transform: [{ rotate: '-15deg' }] },
+
   wordContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', marginVertical: 15, paddingHorizontal: 10, minHeight: 40 },
   wordLetter: { fontSize: 26, fontWeight: 'bold', marginHorizontal: 3, letterSpacing: 1 },
-  
+
   keyboardContainer: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', paddingHorizontal: 5 },
   key: { width: 32, height: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 6, margin: 2.5 },
   keyCorrect: { backgroundColor: '#4CAF50' },
   keyWrong: { backgroundColor: '#F44336' },
   keyText: { fontSize: 14, fontWeight: 'bold' },
-  
+
   restartButton: { paddingVertical: 14, borderRadius: 25, alignItems: 'center', marginHorizontal: 30, marginTop: 15, marginBottom: 15 },
   restartButtonText: { color: '#25292e', fontSize: 18, fontWeight: 'bold' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', alignItems: 'center' },

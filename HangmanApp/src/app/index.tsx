@@ -1,23 +1,35 @@
 import { View, Text, StyleSheet, Pressable, FlatList, Modal, SafeAreaView, Platform, useWindowDimensions } from 'react-native';
 import React, { useState, useEffect } from 'react';
-import { useRouter, useFocusEffect } from 'expo-router';
+import { useRouter, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useTheme } from '../context/ThemeContext'; // Подключаем тему
+import { useTheme } from '../context/ThemeContext';
+import { useDifficulty } from '../context/DifficultyContext';
+import DifficultyPanel from '../components/DifficultyPanel';
 
 export default function StartScreen() {
   const router = useRouter();
-  const { theme } = useTheme(); // Достаем текущие цвета
+  const params = useLocalSearchParams<{ openDifficulty?: string }>();
+  const { theme } = useTheme();
+  const { currentDifficulty } = useDifficulty();
   const [isRulesVisible, setIsRulesVisible] = useState(false);
+  const [isDiffVisible, setIsDiffVisible] = useState(false);
   const { width } = useWindowDimensions();
   const [isDesktop, setIsDesktop] = useState(false);
-  
+
   const [winStreak, setWinStreak] = useState(0);
   const [history, setHistory] = useState<any[]>([]);
 
   useEffect(() => {
     setIsDesktop(width > 768);
   }, [width]);
+
+  useEffect(() => {
+    if (params.openDifficulty === '1') {
+      setIsDiffVisible(true);
+      router.setParams({ openDifficulty: undefined });
+    }
+  }, [params.openDifficulty]);
 
   const loadData = async () => {
     try {
@@ -35,18 +47,34 @@ export default function StartScreen() {
 
   useFocusEffect(React.useCallback(() => { loadData(); }, []));
 
+  const skullEmoji =
+    currentDifficulty === 'easy' ? '👶'
+    : currentDifficulty === 'hard' ? '👹'
+    : '💀';
+
+  const modeLabel =
+    currentDifficulty === null ? 'Обычный режим'
+    : currentDifficulty === 'easy' ? 'Лёгкий уровень'
+    : currentDifficulty === 'medium' ? 'Средний уровень'
+    : 'Сложный уровень';
+
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: theme.bg }]}>
       <View style={[styles.container, isDesktop && styles.containerDesktop, { backgroundColor: theme.bg }]}>
-        
-        {/* Кнопка настроек (в правом верхнем углу) */}
+
         <Pressable style={styles.settingsButton} onPress={() => router.push('/settings')}>
           <Ionicons name="settings-outline" size={28} color={theme.textMuted} />
         </Pressable>
 
         <View style={styles.logoContainer}>
-          <Ionicons name="skull-outline" size={isDesktop ? 100 : 70} color={theme.primary} />
+          <Pressable onPress={() => setIsDiffVisible(true)} style={styles.skullButton}>
+            <Text style={{ fontSize: isDesktop ? 100 : 70 }}>{skullEmoji}</Text>
+          </Pressable>
           <Text style={[styles.title, isDesktop && styles.titleDesktop, { color: theme.text }]}>ВИСЕЛИЦА</Text>
+
+          <View style={[styles.modeBadge, { backgroundColor: theme.card }]}>
+            <Text style={[styles.modeBadgeText, { color: theme.textMuted }]}>{modeLabel}</Text>
+          </View>
 
           <View style={[styles.winsContainer, { backgroundColor: theme.card }]}>
             <Ionicons name="flame-outline" size={20} color={theme.primary} />
@@ -59,17 +87,16 @@ export default function StartScreen() {
           </Pressable>
         </View>
 
-        <Pressable 
-          style={[styles.startButton, isDesktop && styles.startButtonDesktop, { backgroundColor: theme.primary }]} 
+        <Pressable
+          style={[styles.startButton, isDesktop && styles.startButtonDesktop, { backgroundColor: theme.primary }]}
           onPress={() => router.push('/game')}
         >
           <Text style={styles.startButtonText}>СТАРТ</Text>
         </Pressable>
 
-        {/* Увеличенный блок топ-3 для мобилок (высота 200) */}
         <View style={[styles.historyContainer, isDesktop && styles.historyContainerDesktop, { backgroundColor: theme.card }]}>
           <Text style={[styles.historyTitle, { color: theme.primary }]}>Ваш топ-3 лучших серий:</Text>
-          
+
           {history.length === 0 ? (
             <Text style={[styles.emptyText, { color: theme.textMuted }]}>Здесь появятся ваши лучшие результаты</Text>
           ) : (
@@ -83,6 +110,9 @@ export default function StartScreen() {
                   <View style={styles.leftColumn}>
                     <Text style={[styles.historyWord, { color: theme.text }]}>{item.word}</Text>
                     <Text style={[styles.historyScore, { color: theme.primary }]}>{item.score} побед подряд</Text>
+                    {item.mode && (
+                      <Text style={[styles.historyMode, { color: theme.textMuted }]}>{item.mode}</Text>
+                    )}
                   </View>
                   <Text style={[styles.historyDate, { color: theme.textMuted }]}>{item.date}</Text>
                 </View>
@@ -109,6 +139,8 @@ export default function StartScreen() {
           </View>
         </Modal>
 
+        <DifficultyPanel visible={isDiffVisible} onClose={() => setIsDiffVisible(false)} />
+
       </View>
     </SafeAreaView>
   );
@@ -120,8 +152,11 @@ const styles = StyleSheet.create({
   containerDesktop: { maxWidth: '100%', paddingHorizontal: 80 },
   settingsButton: { position: 'absolute', top: 20, right: 20, zIndex: 10, padding: 10 },
   logoContainer: { alignItems: 'center', marginTop: 30 },
+  skullButton: { padding: 5 },
   title: { fontSize: 34, fontWeight: 'bold', marginTop: 5, letterSpacing: 2 },
   titleDesktop: { fontSize: 48 },
+  modeBadge: { marginTop: 8, paddingVertical: 4, paddingHorizontal: 12, borderRadius: 12 },
+  modeBadgeText: { fontSize: 13, fontWeight: '600' },
   winsContainer: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 16, borderRadius: 20, marginTop: 15 },
   winsText: { fontSize: 16, fontWeight: 'bold', marginLeft: 8 },
   rulesButton: { flexDirection: 'row', alignItems: 'center', marginTop: 12, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 20 },
@@ -129,15 +164,14 @@ const styles = StyleSheet.create({
   startButton: { paddingVertical: 16, paddingHorizontal: 60, borderRadius: 30, elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 4 },
   startButtonDesktop: { paddingVertical: 20, paddingHorizontal: 100 },
   startButtonText: { color: '#25292e', fontSize: 22, fontWeight: 'bold', letterSpacing: 1 },
-  
-  // УВЕЛИЧИЛИ ВЫСОТУ ДО 220 ДЛЯ МОБИЛОК
-  historyContainer: { 
-    width: '100%', 
-    borderRadius: 15, 
+
+  historyContainer: {
+    width: '100%',
+    borderRadius: 15,
     padding: 15,
-    marginBottom: 10, 
-    height: 220, 
-    justifyContent: 'flex-start' 
+    marginBottom: 10,
+    height: 220,
+    justifyContent: 'flex-start'
   },
   historyContainerDesktop: { padding: 30, height: 250 },
   historyTitle: { fontSize: 16, fontWeight: 'bold', marginBottom: 10 },
@@ -147,8 +181,9 @@ const styles = StyleSheet.create({
   leftColumn: { flexDirection: 'column' },
   historyWord: { fontSize: 15, fontWeight: 'bold' },
   historyScore: { fontSize: 12, marginTop: 2 },
+  historyMode: { fontSize: 11, marginTop: 2 },
   historyDate: { fontSize: 12 },
-  
+
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.7)', justifyContent: 'center', alignItems: 'center' },
   modalContent: { width: '85%', maxWidth: 400, borderRadius: 20, padding: 20, alignItems: 'center' },
   modalContentDesktop: { maxWidth: 700, padding: 40 },
